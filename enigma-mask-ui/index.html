@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maske Ayarları</title>
+<style>
+  body { margin: 0; font-family: sans-serif; background: #1e1e1e; color: #eee; }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 10px 16px; background: #2b2b2b; }
+  h1 { font-size: 18px; margin: 0 12px 0 0; }
+  button { padding: 6px 12px; border: 1px solid #555; border-radius: 4px; background: #3a3a3a; color: #eee; cursor: pointer; }
+  button.active, #apply { background: #0a6cd6; border-color: #0a6cd6; }
+  .mode { display: flex; gap: 10px; align-items: center; margin-left: auto; }
+  #status { padding: 8px 16px; min-height: 1.2em; }
+  #status.error { color: #ff6b6b; }
+  main { padding: 0 16px 16px; }
+  .tools { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+  canvas, img { display: block; max-width: 100%; outline: 1px solid #555; }
+  canvas { cursor: crosshair; }
+  .hidden { display: none; }
+  a { color: #6cb6ff; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Maske Ayarları</h1>
+  <button class="tab active" data-tab="roi">ROI Çiz</button>
+  <button class="tab" data-tab="picture">Maske Resmi</button>
+  <div class="mode">
+    <span>Mod:</span>
+    <label><input type="radio" name="mode" value="roi"> ROI</label>
+    <label><input type="radio" name="mode" value="picture"> Maske Resmi</label>
+    <button id="apply">Uygula</button>
+    <span id="active"></span>
+  </div>
+</header>
+<div id="status"></div>
+<main>
+  <section id="tab-roi">
+    <p>Resme tıklayarak alan çizin. Alanı kapatmak için ilk noktaya tıklayın. Sadece alanların içindeki hareket kontrol edilir.</p>
+    <div class="tools">
+      <button id="close-poly">Alanı Kapat</button>
+      <button id="undo">Son Noktayı Sil</button>
+      <button id="clear">Temizle</button>
+      <button id="save-roi">ROI Kaydet</button>
+    </div>
+    <canvas id="roi-canvas"></canvas>
+  </section>
+  <section id="tab-picture" class="hidden">
+    <p>Siyah = yok say, beyaz = kontrol et. <a href="/snapshot.png" download="maskSablon.png">Kamera resmini indirin</a>, boyayın ve buraya yükleyin.</p>
+    <div class="tools">
+      <input type="file" id="picture-file" accept="image/*">
+      <button id="save-picture">Resmi Yükle</button>
+    </div>
+    <p>Kayıtlı maske resmi:</p>
+    <img id="picture-preview" alt="Henüz maske resmi yok">
+  </section>
+</main>
+<script>
+// Frame size of the old program. The real size comes from the camera picture.
+let W = 1296, H = 972;
+const canvas = document.getElementById('roi-canvas');
+const ctx = canvas.getContext('2d');
+const preview = document.getElementById('picture-preview');
+const snapshot = new Image();
+let snapshotOk = false;
+let polygons = [];  // Closed areas, each a list of [x, y] in frame pixels.
+let current = [];   // The area that is being drawn.
+
+function status(msg, isError) {
+  const el = document.getElementById('status');
+  el.textContent = msg;
+  el.className = isError ? 'error' : '';
+}
+
+function showActive(mode) {
+  const names = { roi: 'ROI', picture: 'Maske Resmi' };
+  document.getElementById('active').textContent = 'Aktif: ' + (names[mode] || 'henüz uygulanmadı');
+}
+
+async function post(url, body, type) {
+  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': type }, body });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error);
+  return data.message;
+}
+
+function tracePath(c, pts) {
+  c.beginPath();
+  c.moveTo(pts[0][0], pts[0][1]);
+  for (const [x, y] of pts.slice(1)) c.lineTo(x, y);
+}
+
+function draw() {
+  if (snapshotOk) ctx.drawImage(snapshot, 0, 0, W, H);
+  else { ctx.fillStyle = '#333'; ctx.fillRect(0, 0, W, H); }
+  ctx.lineWidth = 3;
+  for (const p of polygons) {
+    tracePath(ctx, p);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(0, 255, 0, 0.25)';
+    ctx.fill();
+    ctx.strokeStyle = '#0f0';
+    ctx.stroke();
+  }
+  if (current.length) {
+    tracePath(ctx, current);
+    ctx.strokeStyle = '#ff0';
+    ctx.stroke();
+    ctx.fillStyle = '#ff0';
+    for (const [x, y] of current) ctx.fillRect(x - 5, y - 5, 10, 10);
+  }
+}
+
+function closePoly() {
+  if (current.length < 3) return status('En az 3 nokta gerekli', true);
+  polygons.push(current);
+  current = [];
+  draw();
+}
+
+canvas.addEventListener('click', e => {
+  const r = canvas.getBoundingClientRect();
+  const x = Math.round((e.clientX - r.left) * W / r.width);
+  const y = Math.round((e.clientY - r.top) * H / r.height);
+  const near = 15 * W / r.width;  // 15 screen pixels
+  if (current.length >= 3 && Math.hypot(x - current[0][0], y - current[0][1]) < near) return closePoly();
+  current.push([x, y]);
+  draw();
+});
+
+document.getElementById('close-poly').onclick = closePoly;
+
+document.getElementById('undo').onclick = () => {
+  if (current.length) current.pop();
+  else if (polygons.length) current = polygons.pop();  // Open the last area again.
+  draw();
+};
+
+document.getElementById('clear').onclick = () => {
+  polygons = [];
+  current = [];
+  draw();
+};
+
+document.getElementById('save-roi').onclick = async () => {
+  if (current.length) return status('Önce açık alanı kapatın', true);
+  if (!polygons.length) return status('En az bir alan çizin', true);
+  // Mask for the program: black = ignore, white = watch.
+  const m = document.createElement('canvas');
+  m.width = W;
+  m.height = H;
+  const c = m.getContext('2d');
+  c.fillStyle = '#000';
+  c.fillRect(0, 0, W, H);
+  c.fillStyle = '#fff';
+  for (const p of polygons) { tracePath(c, p); c.closePath(); c.fill(); }
+  try {
+    status(await post('/api/roi', JSON.stringify({ polygons, png: m.toDataURL('image/png') }), 'application/json'));
+  } catch (e) { status(e.message, true); }
+};
+
+document.getElementById('save-picture').onclick = async () => {
+  const file = document.getElementById('picture-file').files[0];
+  if (!file) return status('Bir resim seçin', true);
+  const img = new Image();
+  img.src = URL.createObjectURL(file);
+  try {
+    await img.decode();
+    // The program needs a PNG with the same size as the camera frame.
+    const c = document.createElement('canvas');
+    c.width = W;
+    c.height = H;
+    c.getContext('2d').drawImage(img, 0, 0, W, H);
+    const blob = await new Promise(resolve => c.toBlob(resolve, 'image/png'));
+    status(await post('/api/picture', blob, 'image/png'));
+    preview.src = '/mask_picture.png?t=' + Date.now();
+  } catch (e) { status(e.message || 'Resim okunamadı', true); }
+};
+
+document.getElementById('apply').onclick = async () => {
+  const sel = document.querySelector('input[name=mode]:checked');
+  if (!sel) return status('Bir mod seçin', true);
+  if (!confirm('mask.png değişecek ve program yeniden başlatılacak. Yaklaşık 1 dakika algılama olmaz. Devam edilsin mi?')) return;
+  try {
+    status(await post('/api/apply', JSON.stringify({ mode: sel.value }), 'application/json'));
+    showActive(sel.value);
+  } catch (e) { status(e.message, true); }
+};
+
+for (const tab of document.querySelectorAll('.tab')) {
+  tab.onclick = () => {
+    for (const t of document.querySelectorAll('.tab')) t.classList.toggle('active', t === tab);
+    for (const s of document.querySelectorAll('section')) s.classList.toggle('hidden', s.id !== 'tab-' + tab.dataset.tab);
+  };
+}
+
+function setupCanvas() {
+  canvas.width = W;
+  canvas.height = H;
+  draw();
+}
+
+async function init() {
+  const state = await (await fetch('/api/state')).json();
+  polygons = state.polygons;
+  const radio = document.querySelector(`input[name=mode][value="${state.mode}"]`);
+  if (radio) radio.checked = true;
+  showActive(state.mode);
+  if (state.saved.picture) preview.src = '/mask_picture.png?t=' + Date.now();
+  snapshot.onload = () => {
+    snapshotOk = true;
+    W = snapshot.naturalWidth;
+    H = snapshot.naturalHeight;
+    setupCanvas();
+  };
+  snapshot.onerror = () => {
+    status('Kamera resmi yok (maskSablon.png). Program kamerayla bir kez açılınca oluşur.', true);
+    setupCanvas();
+  };
+  snapshot.src = '/snapshot.png?t=' + Date.now();
+}
+
+init();
+</script>
+</body>
+</html>
