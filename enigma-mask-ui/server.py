@@ -9,10 +9,15 @@ This server gives two ways to make that mask:
 and restarts the program. The program reads the mask only at start.
 
 Python 3 standard library only. Do not install packages on this Pi.
+Set the login once:  python3 server.py setpass <user>
 Run as user enigma:  python3 server.py [host] [port]
-Default host is 127.0.0.1. Use an SSH tunnel to open the page.
+Default host is 127.0.0.1. mask-ui.service runs it on the hotspot, port 80.
 """
+import getpass
+import hashlib
+import hmac
 import json
+import secrets
 import os
 import shutil
 import subprocess
@@ -23,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HOME = Path.home()
-# Files of the old program. Check these paths on the Pi before the first Apply.
+# Files of the old program. Checked with strings on the Pi: base dir /home/enigma/project/build/.
 PROGRAM_MASK = HOME / "project/build/mask.png"
 FACTORY_BACKUP = HOME / "project/build/mask.png.factory"
 SNAPSHOT = HOME / "maskSablon.png"  # The program writes a camera frame here at start.
@@ -31,6 +36,8 @@ SNAPSHOT = HOME / "maskSablon.png"  # The program writes a camera frame here at 
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "data"
 SETTINGS = DATA / "settings.json"
+AUTH_FILE = HERE / "auth.json"  # Login (user, salt, hash). Not in git.
+PBKDF2_ROUNDS = 200_000
 ROI_JSON = DATA / "roi.json"
 MASKS = {"roi": DATA / "roi_mask.png", "picture": DATA / "mask_picture.png"}
 
@@ -60,6 +67,20 @@ def read_json(path, default):
     return json.loads(path.read_text()) if path.exists() else default
 
 
+def password_hash(password, salt):
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), PBKDF2_ROUNDS).hex()
+
+
+def set_password(user):
+    password = getpass.getpass("Password: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
+    if not password:
+        sys.exit("Empty password")
+    salt = secrets.token_hex(16)
+    AUTH_FILE.touch(mode=0o600)
+    AUTH_FILE.write_text(json.dumps({"user": user, "salt": salt, "hash": password_hash(password, salt)}))
+    print(f"Login saved for {user} in {AUTH_FILE}")
+
+
 def restart_program():
     # The program ignores SIGTERM for minutes, so use SIGKILL.
     # Cron runs startup.sh every minute. startup.sh starts the program again.
@@ -87,6 +108,31 @@ def apply(mode):
 
 
 class Handler(BaseHTTPRequestHandler):
+    auth = None  # Contents of auth.json, set at start.
+    accepted = set()  # Authorization headers already checked. PBKDF2 is slow on the Pi.
+
+    def authorized(self):
+        header = self.headers.get("Authorization", "")
+        if header in self.accepted:
+            return True
+        if not header.startswith("Basic "):
+            return False
+        try:
+            user, _, password = b64decode(header[6:]).decode().partition(":")
+        except ValueError:
+            return False
+        ok = hmac.compare_digest(user.encode(), self.auth["user"].encode()) and hmac.compare_digest(
+            password_hash(password, self.auth["salt"]), self.auth["hash"])
+        if ok:
+            self.accepted.add(header)
+        return ok
+
+    def ask_login(self):
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Maske Ayarlari"')
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def send_body(self, code, body, content_type):
         self.send_response(code)
         self.send_header("Content-Type", content_type)
@@ -99,6 +145,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_body(code, json.dumps(obj).encode(), "application/json")
 
     def do_GET(self):
+        if not self.authorized():
+            return self.ask_login()
         path = self.path.split("?")[0]
         if path == "/api/state":
             return self.send_json(200, {
@@ -112,6 +160,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_POST(self):
+        if not self.authorized():
+            return self.ask_login()
         length = int(self.headers.get("Content-Length", 0))
         if length > MAX_BODY:
             return self.send_json(413, {"error": "Dosya çok büyük"})
@@ -138,6 +188,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["setpass"] and len(sys.argv) == 3:
+        set_password(sys.argv[2])
+        sys.exit()
+    if not AUTH_FILE.exists():
+        sys.exit("No login yet. Run: python3 server.py setpass <user>")
+    Handler.auth = json.loads(AUTH_FILE.read_text())
     host = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1"
     port = int(sys.argv[2]) if len(sys.argv) > 2 else 8080
     DATA.mkdir(exist_ok=True)

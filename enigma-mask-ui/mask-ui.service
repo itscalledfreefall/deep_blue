@@ -1,0 +1,16 @@
+[Unit]
+Description=Mask UI for the enigma program
+After=NetworkManager.service
+
+[Service]
+User=enigma
+WorkingDirectory=/home/enigma/mask-ui
+ExecStart=/usr/bin/python3 /home/enigma/mask-ui/server.py 192.168.4.1 80
+# Port 80 needs this right. The service does not run as root.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+# The hotspot address can come up after this service. Try again until it binds.
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

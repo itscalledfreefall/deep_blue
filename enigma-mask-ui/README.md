@@ -11,41 +11,37 @@ The program itself is not changed. It only reads `mask.png` (black = ignore, whi
 
 Only the Python 3 standard library is used. Nothing to install.
 
-## Before the first test
+## Install on the Pi
 
-Make sure the program reads the paths in `server.py`:
-
-```sh
-strings ~/project/build/enigma | grep -i -E 'mask|sablon'
-```
-
-If the paths are different, change `PROGRAM_MASK` and `SNAPSHOT` at the top of `server.py`.
-
-## Run
-
-From the PC, copy the folder to the Pi (only this folder, not the whole repo):
+From the PC, copy the folder (only this folder, not the whole repo):
 
 ```sh
-scp -r enigma-mask-ui enigma@<pi-ip>:~/mask-ui
+scp -r enigma-mask-ui enigma@192.168.4.1:~/mask-ui
 ```
 
-On the Pi, as user `enigma`:
+On the Pi, set the login once. The password is stored as a salted hash in `auth.json` (not in git):
 
 ```sh
-python3 ~/mask-ui/server.py
+python3 ~/mask-ui/server.py setpass <user>
 ```
 
-It listens on `127.0.0.1:8080` only. Open it from the PC through an SSH tunnel:
+Start it at every boot on the hotspot address, port 80:
 
 ```sh
-ssh -N -L 8080:127.0.0.1:8080 enigma@<pi-ip>
-# then open http://localhost:8080
+sudo cp ~/mask-ui/mask-ui.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now mask-ui
 ```
 
-`python3 server.py 0.0.0.0 8080` opens it to the network. There is no login.
-Anyone on that network can then change the detection area.
+Open `192.168.4.1` from a device on the `enigma` hotspot. The browser asks for the login.
+
+For a quick manual run instead: `python3 ~/mask-ui/server.py 127.0.0.1 8080` and an SSH tunnel.
 
 ## Undo
+
+Remove the service: `sudo systemctl disable --now mask-ui && sudo rm /etc/systemd/system/mask-ui.service`
+
+Put the factory mask back:
 
 ```sh
 cp ~/project/build/mask.png.factory ~/project/build/mask.png
